@@ -1,17 +1,24 @@
 
 from game.target import Target
 from game.settings import (
+    SCREEN_WIDTH,
+    SCREEN_HEIGHT,
     INITIAL_TARGET_COUNT,
     MAX_TARGET_COUNT
 )
 
 
 class TargetManager:
-    def __init__(self):
+    def __init__(self, screen_size=None):
         self.targets = []
         self.next_target_id = 1
         self.total_hits = 0
         self.hits_per_level = 3
+
+        if screen_size is None:
+            screen_size = (SCREEN_WIDTH, SCREEN_HEIGHT)
+
+        self.screen_size = screen_size
 
         for _ in range(INITIAL_TARGET_COUNT):
             self.spawn_target()
@@ -20,9 +27,12 @@ class TargetManager:
         if len(self.targets) >= MAX_TARGET_COUNT:
             return
 
-        target = Target(f"target_{self.next_target_id}")
-        self.next_target_id += 1
+        target = Target(
+            f"target_{self.next_target_id}",
+            screen_size=self.screen_size
+        )
 
+        self.next_target_id += 1
         self.targets.append(target)
 
     def register_hit(self):

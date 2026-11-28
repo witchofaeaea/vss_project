@@ -13,20 +13,25 @@ from game.settings import (
 
 
 class Target:
-    def __init__(self, target_id):
+    def __init__(self, target_id, screen_size=None):
         self.target_id = target_id
         self.spawn_time = time.perf_counter()
+
+        if screen_size is None:
+            screen_size = (SCREEN_WIDTH, SCREEN_HEIGHT)
+
+        self.screen_width, self.screen_height = screen_size
 
         self.radius = TARGET_SIZE // 2
 
         self.x = random.randint(
             self.radius,
-            SCREEN_WIDTH - self.radius
+            self.screen_width - self.radius
         )
 
         self.y = random.randint(
             self.radius,
-            SCREEN_HEIGHT - self.radius
+            self.screen_height - self.radius
         )
 
         self.speed = random.uniform(
@@ -64,16 +69,16 @@ class Target:
             self.x = self.radius
             self.speed_x = abs(self.speed_x)
 
-        elif self.x + self.radius >= SCREEN_WIDTH:
-            self.x = SCREEN_WIDTH - self.radius
+        elif self.x + self.radius >= self.screen_width:
+            self.x = self.screen_width - self.radius
             self.speed_x = -abs(self.speed_x)
 
         if self.y - self.radius <= 0:
             self.y = self.radius
             self.speed_y = abs(self.speed_y)
 
-        elif self.y + self.radius >= SCREEN_HEIGHT:
-            self.y = SCREEN_HEIGHT - self.radius
+        elif self.y + self.radius >= self.screen_height:
+            self.y = self.screen_height - self.radius
             self.speed_y = -abs(self.speed_y)
 
     def draw(self, screen):

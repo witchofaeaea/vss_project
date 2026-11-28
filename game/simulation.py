@@ -15,7 +15,7 @@ SESSION_DIR = PROJECT_ROOT / "sessions"
 
 class GameSimulation:
 
-    def __init__(self, target_manager):
+    def __init__(self, target_manager, trigger_source="manual", trigger_options=None):
         self.target_manager = target_manager
         self.lock = threading.Lock()
         self.pending_results = {}
@@ -24,9 +24,18 @@ class GameSimulation:
         logger = SessionLogger(SESSION_DIR)
 
         self.service = ShotService.create(
-            "manual",
+            trigger_source,
+            trigger_options=trigger_options,
             logger=logger,
             evaluate_hit=self.evaluate_hit
+        )
+
+    def add_laser(self, frame_time, camera_position, screen_position, on_screen=True):
+        self.service.add_laser(
+            frame_time,
+            camera_position,
+            screen_position,
+            on_screen
         )
 
     def evaluate_hit(self, shot):
@@ -59,7 +68,17 @@ class GameSimulation:
     def start(self):
         self.service.start()
 
-    def fire(self, position):
+    def fire(self):
+        trigger = self.service.trigger
+
+        if not hasattr(trigger, "fire"):
+            raise RuntimeError(
+                "Manual firing is only available with the manual trigger source."
+            )
+
+        return trigger.fire()
+
+    def fire_mouse(self, position):
         x, y = position
 
         self.service.add_laser(
@@ -69,7 +88,7 @@ class GameSimulation:
             on_screen=True
         )
 
-        self.service.trigger.fire()
+        return self.fire()
 
     def get_shots(self):
         return self.service.get_shots()

@@ -10,7 +10,17 @@ from game.settings import (
 
 
 class GameUI:
-    def __init__(self):
+    def __init__(self, screen_size=None):
+        if screen_size is None:
+            screen = pygame.display.get_surface()
+
+            if screen is not None:
+                screen_size = screen.get_size()
+            else:
+                screen_size = (SCREEN_WIDTH, 864)
+
+        self.screen_width, self.screen_height = screen_size
+
         self.font = pygame.font.Font(None, 36)
         self.small_font = pygame.font.Font(None, 28)
         self.title_font = pygame.font.Font(None, 80)
@@ -36,27 +46,27 @@ class GameUI:
         self.draw_text(
             screen,
             f"Time: {max(0, remaining_time):.1f}s",
-            SCREEN_WIDTH // 2 - 60, 25
+            self.screen_width // 2 - 60, 25
         )
 
         self.draw_text(
             screen,
             f"Level: {level}",
-            SCREEN_WIDTH // 2 - 60, 65,
+            self.screen_width // 2 - 60, 65,
             GREEN
         )
 
         self.draw_text(
             screen,
             f"Hits: {summary['hits']}",
-            SCREEN_WIDTH - 250, 25,
+            self.screen_width - 250, 25,
             GREEN
         )
 
         self.draw_text(
             screen,
             f"Misses: {summary['misses']}",
-            SCREEN_WIDTH - 250, 65,
+            self.screen_width - 250, 65,
             RED
         )
 
@@ -78,14 +88,14 @@ class GameUI:
         summary = scoring.get_summary()
 
         overlay = pygame.Surface(
-            (SCREEN_WIDTH, pygame.display.get_surface().get_height()),
+            (self.screen_width, self.screen_height),
             pygame.SRCALPHA
         )
         overlay.fill((0, 0, 0, 190))
         screen.blit(overlay, (0, 0))
 
-        center_x = SCREEN_WIDTH // 2
-        center_y = pygame.display.get_surface().get_height() // 2
+        center_x = self.screen_width // 2
+        center_y = self.screen_height // 2
 
         title = self.title_font.render(
             "GAME OVER", True, WHITE

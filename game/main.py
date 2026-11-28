@@ -27,8 +27,11 @@ CAMERA_SIZE = (1280, 720)
 CAMERA_FPS = 120
 EXPOSURE_US = 2000
 
-CALIBRATION_WIDTH = 1920
-CALIBRATION_HEIGHT = 1080
+TRIGGER_SOURCE = "manual"
+MOUSE_TEST_MODE = True
+
+UDP_HOST = "0.0.0.0"
+UDP_PORT = 5005
 
 CALIBRATION_FILE = (
     Path(__file__).resolve().parent.parent / "calibration.json"
@@ -45,27 +48,32 @@ def main():
     )
 
     screen_width, screen_height = screen.get_size()
+    screen_size = (screen_width, screen_height)
 
-    print("Actual game screen size:", screen.get_size())
+    print("Actual game screen size:", screen_size)
 
     pygame.display.set_caption("Virtual Shooting Simulator")
 
     clock = pygame.time.Clock()
     font = pygame.font.SysFont(None, 28)
 
-    target_manager = TargetManager()
+    target_manager = TargetManager(screen_size=screen_size)
     scoring = Scoring()
-    ui = GameUI()
+    ui = GameUI(screen_size=screen_size)
 
-    calibrator = HomographyCalibrator(
-        (CALIBRATION_WIDTH, CALIBRATION_HEIGHT)
-    )
+    calibrator = HomographyCalibrator(screen_size)
 
     calibrated = False
 
     if CALIBRATION_FILE.exists():
         calibrator.load(str(CALIBRATION_FILE))
         calibrated = calibrator.is_calibrated
+
+    calibration_width = calibrator.screen_w
+    calibration_height = calibrator.screen_h
+
+    print("Calibration screen size:", (calibration_width, calibration_height))
+    print("Calibration active:", calibrated)
 
     camera = None
 
@@ -80,10 +88,29 @@ def main():
 
     except Exception as error:
         print(f"Camera could not be opened: {error}")
-        print("Continuing with mouse simulation.")
+        print("Continuing without camera.")
 
-    simulation = GameSimulation(target_manager)
+    trigger_options = {}
+
+    if TRIGGER_SOURCE == "udp":
+        trigger_options = {
+            "host": UDP_HOST,
+            "port": UDP_PORT
+        }
+
+    simulation = GameSimulation(
+        target_manager,
+        trigger_source=TRIGGER_SOURCE,
+        trigger_options=trigger_options
+    )
+
     simulation.start()
+
+    print("Trigger source:", TRIGGER_SOURCE)
+    print("Mouse test mode:", MOUSE_TEST_MODE)
+
+    if TRIGGER_SOURCE == "udp":
+        print(f"Listening for ESP32 triggers on UDP port {UDP_PORT}.")
 
     start_time = pygame.time.get_ticks()
 
@@ -134,16 +161,45 @@ def main():
                                 clamp=False
                             )
 
-                            sx = calibration_x * screen_width / CALIBRATION_WIDTH
-                            sy = calibration_y * screen_height / CALIBRATION_HEIGHT
+                            sx = (
+                                calibration_x
+                                * screen_width
+                                / calibration_width
+                            )
+
+                            sy = (
+                                calibration_y
+                                * screen_height
+                                / calibration_height
+                            )
+
+                            on_screen = (
+                                0 <= calibration_x < calibration_width
+                                and 0 <= calibration_y < calibration_height
+                            )
                         else:
                             sx = cx * screen_width / CAMERA_SIZE[0]
                             sy = cy * screen_height / CAMERA_SIZE[1]
 
-                        current_laser_position = (
-                            round(sx),
-                            round(sy)
+                            on_screen = (
+                                0 <= sx < screen_width
+                                and 0 <= sy < screen_height
+                            )
+
+                        screen_position = (sx, sy)
+
+                        simulation.add_laser(
+                            frame_time,
+                            (cx, cy),
+                            screen_position,
+                            on_screen=on_screen
                         )
+
+                        if on_screen:
+                            current_laser_position = (
+                                round(sx),
+                                round(sy)
+                            )
 
                         cv2.circle(
                             frame,
@@ -193,21 +249,22 @@ def main():
 
                 if (
                     not game_over
+                    and MOUSE_TEST_MODE
+                    and TRIGGER_SOURCE == "manual"
                     and event.type == pygame.MOUSEBUTTONDOWN
                     and event.button == 1
                 ):
-                    simulation.fire(event.pos)
+                    simulation.fire_mouse(event.pos)
+                    print("Mouse test shot:", event.pos)
 
                 if (
                     not game_over
+                    and TRIGGER_SOURCE == "manual"
                     and event.type == pygame.KEYDOWN
                     and event.key == pygame.K_SPACE
                 ):
-                    if current_laser_position is not None:
-                        simulation.fire(current_laser_position)
-                        print("Laser shot:", current_laser_position)
-                    else:
-                        print("No laser detected. Shot not fired.")
+                    simulation.fire()
+                    print("Manual shot triggered.")
 
             if not game_over:
                 for shot, result in simulation.get_shots():
