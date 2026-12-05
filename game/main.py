@@ -77,6 +77,11 @@ def run_round(screen, clock, font, ui, calibrator, calibrated, camera, player_na
     confirm_reset = False
     restart_rect = pygame.Rect(screen_width - 280, screen_height - 60, 240, 44)
 
+    # Keep the last camera and mask images between frames, so the panels do not blink
+    # when the game loop runs faster than the camera.
+    camera_surface = None
+    mask_surface = None
+
     try:
         while True:
             delta_time = clock.tick(FPS) / 1000.0
@@ -95,8 +100,6 @@ def run_round(screen, clock, font, ui, calibrator, calibrated, camera, player_na
                 session_stopped = True
 
             current_laser_position = None
-            camera_surface = None
-            mask_surface = None
 
             if camera is not None:
                 ok, frame, frame_time = camera.read()
