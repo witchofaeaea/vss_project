@@ -166,3 +166,50 @@ def archive_sessions(log_dir="sessions", archive_name: Optional[str] = None) -> 
     for p in files:
         shutil.move(str(p), str(target / p.name))
     return target
+
+
+def _started_key(r: SessionRecord):
+    return (r.started_at is None, r.started_at or datetime.min)
+
+
+def _is_named(r: SessionRecord) -> bool:
+    name = r.player.strip()
+    return bool(name) and name != ANONYMOUS
+
+
+def known_player_names(records: List[SessionRecord]) -> List[str]:
+    """Named players, most recently played first. Anonymous sessions are left out."""
+    last_played = {}
+    for r in sorted(records, key=_started_key):
+        if _is_named(r):
+            last_played[r.player.strip()] = r.started_at or datetime.min  # later sessions overwrite
+    return sorted(last_played, key=lambda n: last_played[n], reverse=True)
+
+
+def score_matrix(records: List[SessionRecord], max_rounds: int = 8) -> dict:
+    """Player x round table.
+
+    Rounds are counted per player: each player's first game is Round 1, second is Round 2.
+    cells[(player, N)] is the score of that player's N-th game. totals[player] counts all
+    games, even hidden ones. round_numbers keeps only the last max_rounds columns.
+    """
+    played = {}
+    cells = {}
+    totals = {}
+    for r in sorted(records, key=_started_key):
+        if not _is_named(r):
+            continue
+        name = r.player.strip()
+        played[name] = played.get(name, 0) + 1
+        cells[(name, played[name])] = r.total_score
+        totals[name] = totals.get(name, 0) + r.total_score
+
+    most_rounds = max(played.values(), default=0)
+    numbers = list(range(1, most_rounds + 1))
+    players = sorted(totals, key=lambda n: (-totals[n], n.lower()))
+    return {
+        "round_numbers": numbers[-max_rounds:],
+        "players": players,
+        "cells": cells,
+        "totals": totals,
+    }

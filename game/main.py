@@ -1,4 +1,3 @@
-
 import pygame
 import cv2
 from pathlib import Path
@@ -14,15 +13,15 @@ from game.settings import (
 from game.target_manager import TargetManager
 from game.scoring import Scoring
 from game.ui import GameUI
-from game.simulation import GameSimulation
+from game.simulation import GameSimulation, SESSION_DIR
+from game.name_input import ask_player_name
+from game.leaderboard_view import draw_button, draw_score_matrix
 
 from vision.camera import open_camera
 from vision.hsv_filter import create_red_laser_mask
 from vision.blob_detector import extract_laser_centroid
 from vision.calibration import HomographyCalibrator
-from game.leaderboard_view import leaderboard_rows, round_rows
-from game.name_input import ask_player_name
-from backend.session_reader import archive_sessions, load_sessions, player_rounds
+from backend.session_reader import archive_sessions, known_player_names, load_sessions, score_matrix
 
 
 CAMERA_SOURCE = "0"
@@ -40,71 +39,21 @@ CALIBRATION_FILE = (
     Path(__file__).resolve().parent.parent / "calibration.json"
 )
 
+HINT_COLOR = (255, 200, 60)
 
-def main():
-    pygame.init()
 
-    flags = pygame.FULLSCREEN if FULLSCREEN else 0
-    screen = pygame.display.set_mode(
-        (SCREEN_WIDTH, SCREEN_HEIGHT),
-        flags
-    )
+def run_round(screen, clock, font, ui, calibrator, calibrated, camera, player_name, trigger_options):
+    """Plays one game. Returns (action, camera). action is "restart" or "quit".
 
+    The timer starts at the first shot, not when the round opens.
+    """
     screen_width, screen_height = screen.get_size()
     screen_size = (screen_width, screen_height)
-
-    print("Actual game screen size:", screen_size)
-
-    pygame.display.set_caption("Virtual Shooting Simulator")
-
-    clock = pygame.time.Clock()
-    font = pygame.font.SysFont(None, 28)
-
-    target_manager = TargetManager(screen_size=screen_size)
-    scoring = Scoring()
-    ui = GameUI(screen_size=screen_size)
-
-    calibrator = HomographyCalibrator(screen_size)
-
-    calibrated = False
-
-    if CALIBRATION_FILE.exists():
-        calibrator.load(str(CALIBRATION_FILE))
-        calibrated = calibrator.is_calibrated
-
     calibration_width = calibrator.screen_w
     calibration_height = calibrator.screen_h
 
-    print("Calibration screen size:", (calibration_width, calibration_height))
-    print("Calibration active:", calibrated)
-
-    camera = None
-
-    try:
-        camera = open_camera(
-            CAMERA_SOURCE,
-            size=CAMERA_SIZE,
-            fps=CAMERA_FPS,
-            exposure_us=EXPOSURE_US
-        )
-        print("Camera started successfully.")
-
-    except Exception as error:
-        print(f"Camera could not be opened: {error}")
-        print("Continuing without camera.")
-
-    trigger_options = {}
-
-    if TRIGGER_SOURCE == "udp":
-        trigger_options = {
-            "host": UDP_HOST,
-            "port": UDP_PORT
-        }
-
-    player_name = ask_player_name(
-        screen, clock, ui.title_font, font, screen_width, screen_height
-    )
-    print("Player:", player_name)
+    target_manager = TargetManager(screen_size=screen_size)
+    scoring = Scoring()
 
     simulation = GameSimulation(
         target_manager,
@@ -112,43 +61,31 @@ def main():
         trigger_options=trigger_options,
         player=player_name
     )
-
     simulation.start()
 
-    print("Trigger source:", TRIGGER_SOURCE)
-    print("Mouse test mode:", MOUSE_TEST_MODE)
-
-    if TRIGGER_SOURCE == "udp":
-        print(f"Listening for ESP32 triggers on UDP port {UDP_PORT}.")
-
-    start_time = pygame.time.get_ticks()
-
-    running = True
+    timer_started = False
+    start_time = 0
     game_over = False
-
-    # Session is closed when the game ends, so it is included in the table.
     session_stopped = False
     session_summary = None
-    game_over_rows = None
+    matrix = None
     confirm_reset = False
-
-    current_laser_position = None
+    restart_rect = pygame.Rect(screen_width - 280, screen_height - 60, 240, 44)
 
     try:
-        while running:
+        while True:
             delta_time = clock.tick(FPS) / 1000.0
 
-            elapsed_time = (
-                pygame.time.get_ticks() - start_time
-            ) / 1000.0
+            if timer_started:
+                elapsed_time = (pygame.time.get_ticks() - start_time) / 1000.0
+            else:
+                elapsed_time = 0.0
 
-            remaining_time = max(
-                0,
-                GAME_DURATION - elapsed_time
-            )
+            remaining_time = max(0, GAME_DURATION - elapsed_time)
 
-            if remaining_time <= 0 and not game_over:
+            if timer_started and remaining_time <= 0 and not game_over:
                 game_over = True
+                # Close the session now, so this game is already in the table.
                 session_summary = simulation.stop()
                 session_stopped = True
 
@@ -256,13 +193,36 @@ def main():
             for event in pygame.event.get():
 
                 if event.type == pygame.QUIT:
-                    running = False
+                    return "quit", camera
 
                 if (
                     event.type == pygame.KEYDOWN
                     and event.key == pygame.K_ESCAPE
                 ):
-                    running = False
+                    return "quit", camera
+
+                if game_over:
+                    if event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        return "restart", camera
+
+                    if (
+                        event.type == pygame.MOUSEBUTTONDOWN
+                        and event.button == 1
+                        and restart_rect.collidepoint(event.pos)
+                    ):
+                        return "restart", camera
+
+                    # Score reset: R, then Y to confirm, N to cancel.
+                    if event.type == pygame.KEYDOWN:
+                        if event.key == pygame.K_r:
+                            confirm_reset = True
+                        elif event.key == pygame.K_y and confirm_reset:
+                            archive_sessions(SESSION_DIR)
+                            matrix = None
+                            confirm_reset = False
+                            print("Scores reset. Old sessions archived.")
+                        elif event.key == pygame.K_n:
+                            confirm_reset = False
 
                 if (
                     not game_over
@@ -283,20 +243,12 @@ def main():
                     simulation.fire()
                     print("Manual shot triggered.")
 
-                # Score reset on the game over screen: R, then Y to confirm, N to cancel.
-                if game_over and event.type == pygame.KEYDOWN:
-                    if event.key == pygame.K_r:
-                        confirm_reset = True
-                    elif event.key == pygame.K_y and confirm_reset:
-                        archive_sessions(simulation.logger.log_dir)
-                        game_over_rows = None
-                        confirm_reset = False
-                        print("Scores reset. Old sessions archived.")
-                    elif event.key == pygame.K_n:
-                        confirm_reset = False
-
             if not game_over:
                 for shot, result in simulation.get_shots():
+
+                    if not timer_started:
+                        timer_started = True
+                        start_time = pygame.time.get_ticks()
 
                     if result is None:
                         continue
@@ -325,28 +277,31 @@ def main():
                     scoring,
                     remaining_time
                 )
+
+                if not timer_started:
+                    wait_surface = font.render("Shoot to start the timer", True, HINT_COLOR)
+                    screen.blit(wait_surface, wait_surface.get_rect(center=(screen_width // 2, 130)))
             else:
-                # Loaded once when the game ends, not every frame.
-                # Returning player: show their rounds. New player: show top scores.
-                if game_over_rows is None:
-                    sessions = load_sessions(simulation.logger.log_dir)
-                    current = simulation.logger.csv_path.stem
-                    rounds = player_rounds(sessions, player_name)
+                # Loaded once per game over, not every frame.
+                if matrix is None:
+                    matrix = score_matrix(load_sessions(SESSION_DIR))
 
-                    if len(rounds) > 1:
-                        game_over_rows = round_rows(rounds, current_name=current)
-                    else:
-                        game_over_rows = leaderboard_rows(sessions, current_name=current)
+                ui.draw_game_over(screen, scoring)
 
-                ui.draw_game_over(screen, scoring, leaderboard_rows=game_over_rows)
+                draw_score_matrix(
+                    screen, font, 60, screen_height // 2 + 170,
+                    matrix, current_player=player_name
+                )
+
+                draw_button(screen, font, restart_rect, "New game (ENTER)")
 
                 hint = (
                     "Reset all scores? Y = yes, N = no"
                     if confirm_reset
                     else "R = reset scores"
                 )
-                hint_surface = font.render(hint, True, (255, 200, 60))
-                screen.blit(hint_surface, (20, screen_height - 40))
+                hint_surface = font.render(hint, True, HINT_COLOR)
+                screen.blit(hint_surface, (screen_width - hint_surface.get_width() - 20, 20))
 
             if camera_surface is not None:
                 preview_width = min(400, screen_width // 3)
@@ -427,15 +382,100 @@ def main():
     finally:
         if not session_stopped:
             session_summary = simulation.stop()
-
-        if camera is not None:
-            camera.release()
+            session_stopped = True
 
         print("Game finished!")
         print(scoring.get_summary())
 
         if session_summary is not None:
             print("Session summary:", session_summary)
+
+
+def main():
+    pygame.init()
+
+    flags = pygame.FULLSCREEN if FULLSCREEN else 0
+    screen = pygame.display.set_mode(
+        (SCREEN_WIDTH, SCREEN_HEIGHT),
+        flags
+    )
+
+    screen_width, screen_height = screen.get_size()
+    screen_size = (screen_width, screen_height)
+
+    print("Actual game screen size:", screen_size)
+
+    pygame.display.set_caption("Virtual Shooting Simulator")
+
+    clock = pygame.time.Clock()
+    font = pygame.font.SysFont(None, 28)
+
+    ui = GameUI(screen_size=screen_size)
+
+    calibrator = HomographyCalibrator(screen_size)
+
+    calibrated = False
+
+    if CALIBRATION_FILE.exists():
+        calibrator.load(str(CALIBRATION_FILE))
+        calibrated = calibrator.is_calibrated
+
+    print("Calibration screen size:", (calibrator.screen_w, calibrator.screen_h))
+    print("Calibration active:", calibrated)
+
+    camera = None
+
+    try:
+        camera = open_camera(
+            CAMERA_SOURCE,
+            size=CAMERA_SIZE,
+            fps=CAMERA_FPS,
+            exposure_us=EXPOSURE_US
+        )
+        print("Camera started successfully.")
+
+    except Exception as error:
+        print(f"Camera could not be opened: {error}")
+        print("Continuing without camera.")
+
+    trigger_options = {}
+
+    if TRIGGER_SOURCE == "udp":
+        trigger_options = {
+            "host": UDP_HOST,
+            "port": UDP_PORT
+        }
+
+    print("Trigger source:", TRIGGER_SOURCE)
+    print("Mouse test mode:", MOUSE_TEST_MODE)
+
+    if TRIGGER_SOURCE == "udp":
+        print(f"Listening for ESP32 triggers on UDP port {UDP_PORT}.")
+
+    try:
+        while True:
+            names = known_player_names(load_sessions(SESSION_DIR))
+            player_name = ask_player_name(
+                screen, clock, ui.title_font, font,
+                screen_width, screen_height, names
+            )
+
+            if player_name is None:
+                break
+
+            print("Player:", player_name)
+
+            action, camera = run_round(
+                screen, clock, font, ui, calibrator, calibrated,
+                camera, player_name, trigger_options
+            )
+
+            if action != "restart":
+                break
+
+    finally:
+        if camera is not None:
+            camera.release()
 
         pygame.quit()
 
