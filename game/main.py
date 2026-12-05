@@ -297,7 +297,8 @@ def main():
                     remaining_time
                 )
             else:
-                ui.draw_game_over(screen, scoring)
+                rows = leaderboard_rows(load_sessions("sessions"), current_name=logger_name)
+                ui.draw_game_over(screen, scoring, leaderboard_rows=rows)
 
             if camera_surface is not None:
                 preview_width = min(400, screen_width // 3)

@@ -1,6 +1,7 @@
 
 import pygame
 
+from game.leaderboard_view import draw_leaderboard
 from game.settings import (
     SCREEN_WIDTH,
     WHITE,
@@ -84,7 +85,7 @@ class GameUI:
             self.small_font
         )
 
-    def draw_game_over(self, screen, scoring):
+    def draw_game_over(self, screen, scoring, leaderboard_rows=None):
         summary = scoring.get_summary()
 
         overlay = pygame.Surface(
@@ -130,3 +131,18 @@ class GameUI:
             GREEN,
             self.small_font
         )
+
+        if leaderboard_rows:
+            self.draw_text(
+                screen,
+                "TOP SCORES",
+                center_x - 100, center_y + 180,
+                WHITE,
+                self.small_font
+            )
+            draw_leaderboard(
+                screen, self.small_font,
+                center_x - 150, center_y + 210,
+                leaderboard_rows,
+                line_height=28,
+            )

@@ -56,7 +56,10 @@ class PiCamera(Camera):
     """
 
     def __init__(self, size: Tuple[int, int] = (1280, 720), fps: float = 120.0,
-                 exposure_us: Optional[int] = None, gain: Optional[float] = None):
+                 exposure_us: Optional[int] = None, gain: Optional[float] = None,
+                 focus: Optional[float] = 0.6):
+        """focus: sabit odak mesafesi (dioptri). 0.6 ~ 1.7 m, None = otomatik odak.
+        Oto odak lazer noktasi ile projektor arasinda kayar; sabit odak bunu onler."""
         from picamera2 import Picamera2  # Pi disinda import edilmez
 
         self.picam = Picamera2()
@@ -65,6 +68,8 @@ class PiCamera(Camera):
             controls.update({"AeEnable": False, "ExposureTime": int(exposure_us)})
         if gain is not None:
             controls["AnalogueGain"] = float(gain)
+        if focus is not None:
+            controls.update({"AfMode": 0, "LensPosition": float(focus)})  # 0 = manuel odak
         # "RGB888" Picamera2'de bellekte BGR sirasindadir -> OpenCV ile dogrudan uyumlu
         config = self.picam.create_video_configuration(
             main={"size": tuple(size), "format": "RGB888"},
@@ -84,10 +89,12 @@ class PiCamera(Camera):
 
 
 def open_camera(source: Union[int, str] = "picamera", size: Optional[Tuple[int, int]] = (1280, 720),
-                fps: Optional[float] = 120.0, exposure_us: Optional[int] = None) -> Camera:
+                fps: Optional[float] = 120.0, exposure_us: Optional[int] = None,
+                focus: Optional[float] = 0.6) -> Camera:
     """source: "picamera" | kamera indeksi (0) | stream URL | video dosyasi yolu."""
     if source == "picamera":
-        return PiCamera(size=size or (1280, 720), fps=fps or 120.0, exposure_us=exposure_us)
+        return PiCamera(size=size or (1280, 720), fps=fps or 120.0,
+                        exposure_us=exposure_us, focus=focus)
     if isinstance(source, str) and source.isdigit():
         source = int(source)
     return OpenCvCamera(source, size=size, fps=fps)
