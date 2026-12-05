@@ -59,7 +59,7 @@ def ask_player_name(screen, clock, title_font, font, width: int, height: int, kn
                         text = apply_key(text, event)
 
             screen.fill((10, 10, 30))
-            title = title_font.render("VSS", True, WHITE)
+            title = title_font.render("Virtual Shooting Simulator", True, WHITE)
             screen.blit(title, title.get_rect(center=(width // 2, 120)))
 
             hint = font.render("Type a new name, or pick one with UP/DOWN. ENTER = start", True, GREY)
