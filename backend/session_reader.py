@@ -141,3 +141,28 @@ def hit_map(csv_path) -> List[Tuple[float, float, bool]]:
     """(x, y, hit) for every shot that has a screen position and was judged by the game."""
     return [(p.scr_x, p.scr_y, p.hit) for p in load_shots(csv_path)
             if p.scr_x is not None and p.scr_y is not None and p.hit is not None]
+
+
+def player_rounds(records: List[SessionRecord], player: str) -> List[SessionRecord]:
+    """All sessions of one player, oldest first. Round number = position + 1.
+    Names are compared ignoring case and surrounding spaces."""
+    wanted = player.strip().lower()
+    mine = [r for r in records if r.player.strip().lower() == wanted]
+    return sorted(mine, key=lambda r: (r.started_at is None, r.started_at or datetime.min))
+
+
+def archive_sessions(log_dir="sessions", archive_name: Optional[str] = None) -> Optional[Path]:
+    """Moves all session files into a new folder under log_dir/archive. Nothing is deleted.
+    Returns the archive folder, or None if there was nothing to move."""
+    import shutil
+    from datetime import datetime as _dt
+
+    folder = Path(log_dir)
+    files = [p for p in folder.glob("session_*") if p.is_file()]
+    if not files:
+        return None
+    target = folder / "archive" / (archive_name or _dt.now().strftime("reset_%Y%m%d_%H%M%S"))
+    target.mkdir(parents=True, exist_ok=True)
+    for p in files:
+        shutil.move(str(p), str(target / p.name))
+    return target

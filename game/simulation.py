@@ -15,18 +15,18 @@ SESSION_DIR = PROJECT_ROOT / "sessions"
 
 class GameSimulation:
 
-    def __init__(self, target_manager, trigger_source="manual", trigger_options=None):
+    def __init__(self, target_manager, trigger_source="manual", trigger_options=None, player=""):
         self.target_manager = target_manager
         self.lock = threading.Lock()
         self.pending_results = {}
         self.reserved_target_ids = set()
 
-        logger = SessionLogger(SESSION_DIR)
+        self.logger = SessionLogger(SESSION_DIR, player=player)
 
         self.service = ShotService.create(
             trigger_source,
             trigger_options=trigger_options,
-            logger=logger,
+            logger=self.logger,
             evaluate_hit=self.evaluate_hit
         )
 

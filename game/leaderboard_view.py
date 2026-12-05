@@ -36,3 +36,18 @@ def draw_leaderboard(screen, font, x: int, y: int, rows: List[dict], line_height
         color = GOLD if row["current"] else WHITE
         line = f"{row['rank']:<3}{row['player'][:15]:<16}{row['score']:>7}{row['accuracy']:>7}"
         screen.blit(font.render(line, True, color), (x, y + i * line_height))
+
+
+def round_rows(rounds: List[SessionRecord], current_name: Optional[str] = None) -> List[dict]:
+    """One row per round of the same player, oldest first. Used when a player plays again."""
+    rows = []
+    for number, rec in enumerate(rounds, start=1):
+        accuracy = "-" if rec.accuracy is None else f"{round(rec.accuracy * 100)}%"
+        rows.append({
+            "rank": number,
+            "player": f"Round {number}",
+            "score": rec.total_score,
+            "accuracy": accuracy,
+            "current": rec.name == current_name,
+        })
+    return rows

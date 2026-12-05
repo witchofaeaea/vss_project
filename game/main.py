@@ -20,6 +20,9 @@ from vision.camera import open_camera
 from vision.hsv_filter import create_red_laser_mask
 from vision.blob_detector import extract_laser_centroid
 from vision.calibration import HomographyCalibrator
+from game.leaderboard_view import leaderboard_rows, round_rows
+from game.name_input import ask_player_name
+from backend.session_reader import archive_sessions, load_sessions, player_rounds
 
 
 CAMERA_SOURCE = "0"
@@ -98,10 +101,16 @@ def main():
             "port": UDP_PORT
         }
 
+    player_name = ask_player_name(
+        screen, clock, ui.title_font, font, screen_width, screen_height
+    )
+    print("Player:", player_name)
+
     simulation = GameSimulation(
         target_manager,
         trigger_source=TRIGGER_SOURCE,
-        trigger_options=trigger_options
+        trigger_options=trigger_options,
+        player=player_name
     )
 
     simulation.start()
@@ -116,6 +125,12 @@ def main():
 
     running = True
     game_over = False
+
+    # Session is closed when the game ends, so it is included in the table.
+    session_stopped = False
+    session_summary = None
+    game_over_rows = None
+    confirm_reset = False
 
     current_laser_position = None
 
@@ -132,8 +147,10 @@ def main():
                 GAME_DURATION - elapsed_time
             )
 
-            if remaining_time <= 0:
+            if remaining_time <= 0 and not game_over:
                 game_over = True
+                session_summary = simulation.stop()
+                session_stopped = True
 
             current_laser_position = None
             camera_surface = None
@@ -266,6 +283,18 @@ def main():
                     simulation.fire()
                     print("Manual shot triggered.")
 
+                # Score reset on the game over screen: R, then Y to confirm, N to cancel.
+                if game_over and event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_r:
+                        confirm_reset = True
+                    elif event.key == pygame.K_y and confirm_reset:
+                        archive_sessions(simulation.logger.log_dir)
+                        game_over_rows = None
+                        confirm_reset = False
+                        print("Scores reset. Old sessions archived.")
+                    elif event.key == pygame.K_n:
+                        confirm_reset = False
+
             if not game_over:
                 for shot, result in simulation.get_shots():
 
@@ -297,8 +326,27 @@ def main():
                     remaining_time
                 )
             else:
-                rows = leaderboard_rows(load_sessions("sessions"), current_name=logger_name)
-                ui.draw_game_over(screen, scoring, leaderboard_rows=rows)
+                # Loaded once when the game ends, not every frame.
+                # Returning player: show their rounds. New player: show top scores.
+                if game_over_rows is None:
+                    sessions = load_sessions(simulation.logger.log_dir)
+                    current = simulation.logger.csv_path.stem
+                    rounds = player_rounds(sessions, player_name)
+
+                    if len(rounds) > 1:
+                        game_over_rows = round_rows(rounds, current_name=current)
+                    else:
+                        game_over_rows = leaderboard_rows(sessions, current_name=current)
+
+                ui.draw_game_over(screen, scoring, leaderboard_rows=game_over_rows)
+
+                hint = (
+                    "Reset all scores? Y = yes, N = no"
+                    if confirm_reset
+                    else "R = reset scores"
+                )
+                hint_surface = font.render(hint, True, (255, 200, 60))
+                screen.blit(hint_surface, (20, screen_height - 40))
 
             if camera_surface is not None:
                 preview_width = min(400, screen_width // 3)
@@ -377,7 +425,8 @@ def main():
             pygame.display.flip()
 
     finally:
-        summary = simulation.stop()
+        if not session_stopped:
+            session_summary = simulation.stop()
 
         if camera is not None:
             camera.release()
@@ -385,8 +434,8 @@ def main():
         print("Game finished!")
         print(scoring.get_summary())
 
-        if summary is not None:
-            print("Session summary:", summary)
+        if session_summary is not None:
+            print("Session summary:", session_summary)
 
         pygame.quit()
 
