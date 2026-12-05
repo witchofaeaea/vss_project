@@ -25,13 +25,17 @@ from vision.calibration import HomographyCalibrator
 from backend.session_reader import archive_sessions, known_player_names, load_sessions, score_matrix
 
 
-CAMERA_SOURCE = "0"
+# One switch for the real setup (Pi camera + ESP32 gun + projector).
+# False = laptop test: webcam, mouse clicks or SPACE shoot.
+HARDWARE_MODE = False
+
+CAMERA_SOURCE = "picamera" if HARDWARE_MODE else "0"
 CAMERA_SIZE = (1280, 720)
 CAMERA_FPS = 120
 EXPOSURE_US = 2000
 
-TRIGGER_SOURCE = "manual"
-MOUSE_TEST_MODE = True
+TRIGGER_SOURCE = "udp" if HARDWARE_MODE else "manual"
+MOUSE_TEST_MODE = not HARDWARE_MODE
 
 UDP_HOST = "0.0.0.0"
 UDP_PORT = 5005
