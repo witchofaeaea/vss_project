@@ -15,6 +15,7 @@ from game.scoring import Scoring
 from game.ui import GameUI
 from game.simulation import GameSimulation, SESSION_DIR
 from game.name_input import ask_player_name
+from game.camera_thread import CameraReader
 from game.leaderboard_view import draw_button, draw_score_matrix
 
 from vision.camera import open_camera
@@ -185,8 +186,9 @@ def run_round(screen, clock, font, ui, calibrator, calibrated, camera, player_na
                         "RGB"
                     ).copy()
 
-                else:
-                    print("Camera frame could not be read.")
+                elif camera.failed:
+                    # No new frame yet is normal (read() returns ok=False). Only a dead camera is an error.
+                    print("Camera stopped delivering frames.")
                     camera.release()
                     camera = None
 
@@ -426,12 +428,13 @@ def main():
     camera = None
 
     try:
-        camera = open_camera(
+        # The camera is read in its own thread, so the game loop never waits for a frame.
+        camera = CameraReader(open_camera(
             CAMERA_SOURCE,
             size=CAMERA_SIZE,
             fps=CAMERA_FPS,
             exposure_us=EXPOSURE_US
-        )
+        ))
         print("Camera started successfully.")
 
     except Exception as error:
