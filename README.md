@@ -107,6 +107,21 @@ python -m tools.camera_stream --source picamera
 Then open `http://vss-pi.local:8000` (or the Pi's IP address). To start it at boot, use
 `tools/install_stream_service.sh`.
 
+## Session report (success criteria)
+
+After a game session, print the results for the hardware criteria (T-11, T-12, T-13):
+
+```bash
+python -m tools.success_report                       # newest session in sessions/
+python -m tools.success_report sessions/session_X.csv  # a specific session
+```
+
+- **T-11 hits:** hits out of judged shots.
+- **T-12 link:** missing shot ids (lost shots) and duplicate rows. Duplicates are expected (each shot is sent 3 times).
+- **T-13 latency (target 100 ms):** network delay ESP32 to Pi (estimate, from clock sync) plus Pi processing time (measured). The camera frame age is not part of this sum.
+
+The report needs `process_ms` in the session CSV, so run it with the current backend.
+
 ## Gun firmware (ESP32-C3 Super Mini)
 
 Firmware: `firmware/vss_gun/vss_gun.ino` (the sketch that runs on the gun now).
