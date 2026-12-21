@@ -9,6 +9,7 @@ Kullanim:
     ok, frame, t = cam.read()   # frame BGR, t = yakalama ani (time.monotonic)
     cam.release()
 """
+import sys
 import time
 from typing import Optional, Tuple, Union
 
@@ -21,6 +22,19 @@ FrameResult = Tuple[bool, Optional[np.ndarray], float]
 class Camera:
     def read(self) -> FrameResult:
         raise NotImplementedError
+
+    def lock_exposure(self, scale: float = 1.0) -> bool:
+        """Freezes exposure, gain and white balance at the current auto values.
+        scale < 1 makes the image darker (keeps the laser from saturating).
+        Colour calibration only stays valid while these do not change. Returns True if locked."""
+        return False
+
+    def set_manual(self, exposure_us: float, gain: float = 1.0, red_gain: Optional[float] = None,
+                   blue_gain: Optional[float] = 1.0) -> bool:
+        """Fixed exposure (microseconds), analogue gain and white balance gains. Used with a red
+        filter: auto exposure would see an almost black picture and turn everything up to the
+        maximum (noise, a huge laser bloom). Returns True if the camera accepted it."""
+        return False
 
     def release(self) -> None:
         pass
@@ -42,6 +56,19 @@ class OpenCvCamera(Camera):
     def read(self) -> FrameResult:
         ok, frame = self.cap.read()
         return ok, frame, time.monotonic()
+
+    def lock_exposure(self, scale: float = 1.0) -> bool:
+        """Best effort: webcam drivers differ. The scene detector also follows slow drift."""
+        try:
+            exposure = self.cap.get(cv2.CAP_PROP_EXPOSURE)
+            self.cap.set(cv2.CAP_PROP_AUTO_WB, 0)
+            # "manual" is 0.25 on Windows (DirectShow/MSMF) and 1 on Linux (V4L2)
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25 if sys.platform.startswith("win") else 1)
+            if exposure:
+                self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
+            return True
+        except Exception:
+            return False
 
     def release(self) -> None:
         self.cap.release()
@@ -78,10 +105,40 @@ class PiCamera(Camera):
         )
         self.picam.configure(config)
         self.picam.start()
+        self._metadata = {}
 
     def read(self) -> FrameResult:
-        frame = self.picam.capture_array("main")
+        request = self.picam.capture_request()
+        try:
+            frame = request.make_array("main")
+            self._metadata = request.get_metadata()
+        finally:
+            request.release()
         return frame is not None, frame, time.monotonic()
+
+    def lock_exposure(self, scale: float = 1.0) -> bool:
+        md = self._metadata
+        if not md or "ExposureTime" not in md:
+            return False
+        controls = {
+            "AeEnable": False,
+            "ExposureTime": max(100, int(md["ExposureTime"] * scale)),
+            "AnalogueGain": float(md.get("AnalogueGain", 1.0)),
+        }
+        if "ColourGains" in md:
+            controls.update({"AwbEnable": False, "ColourGains": tuple(md["ColourGains"])})
+        self.picam.set_controls(controls)
+        print("Camera locked:", controls)
+        return True
+
+    def set_manual(self, exposure_us: float, gain: float = 1.0, red_gain: Optional[float] = None,
+                   blue_gain: Optional[float] = 1.0) -> bool:
+        controls = {"AeEnable": False, "ExposureTime": max(100, int(exposure_us)),
+                    "AnalogueGain": max(1.0, float(gain))}
+        if red_gain is not None:
+            controls.update({"AwbEnable": False, "ColourGains": (float(red_gain), float(blue_gain or 1.0))})
+        self.picam.set_controls(controls)
+        return True
 
     def release(self) -> None:
         self.picam.stop()
@@ -90,11 +147,11 @@ class PiCamera(Camera):
 
 def open_camera(source: Union[int, str] = "picamera", size: Optional[Tuple[int, int]] = (1280, 720),
                 fps: Optional[float] = 120.0, exposure_us: Optional[int] = None,
-                focus: Optional[float] = 0.6) -> Camera:
+                focus: Optional[float] = 0.6, gain: Optional[float] = None) -> Camera:
     """source: "picamera" | kamera indeksi (0) | stream URL | video dosyasi yolu."""
     if source == "picamera":
         return PiCamera(size=size or (1280, 720), fps=fps or 120.0,
-                        exposure_us=exposure_us, focus=focus)
+                        exposure_us=exposure_us, gain=gain, focus=focus)
     if isinstance(source, str) and source.isdigit():
         source = int(source)
     return OpenCvCamera(source, size=size, fps=fps)

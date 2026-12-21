@@ -10,8 +10,16 @@ import time
 
 
 class CameraReader:
-    def __init__(self, camera):
+    def __init__(self, camera, stream_boost: float = 1.0):
         self._camera = camera
+        # the always-on camera stream (tools/camera_stream.py) shows this camera while the game owns
+        # it, also on the name screen and during calibration
+        self._stream_boost = stream_boost
+        try:
+            from vision.stream_share import FramePublisher
+            self._stream = FramePublisher(fps=6.0)
+        except Exception:
+            self._stream = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._frame = None
@@ -36,6 +44,8 @@ class CameraReader:
                 self._frame = frame
                 self._time = frame_time
                 self._seq += 1
+            if self._stream is not None:
+                self._stream.maybe_publish(frame, text="oyun acik", boost=self._stream_boost, raw=True)
 
     def read(self):
         """Same shape as Camera.read(): (ok, frame, time). ok is True only for a new frame."""
@@ -44,6 +54,14 @@ class CameraReader:
                 return False, None, time.monotonic()
             self._returned_seq = self._seq
             return True, self._frame, self._time
+
+    def lock_exposure(self, scale: float = 1.0) -> bool:
+        lock = getattr(self._camera, "lock_exposure", None)
+        return bool(lock(scale)) if lock is not None else False
+
+    def set_manual(self, exposure_us: float, gain: float = 1.0, red_gain=None, blue_gain=1.0) -> bool:
+        setter = getattr(self._camera, "set_manual", None)
+        return bool(setter(exposure_us, gain, red_gain, blue_gain)) if setter is not None else False
 
     @property
     def failed(self) -> bool:

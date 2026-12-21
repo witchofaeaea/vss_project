@@ -1,165 +1,257 @@
-/*
-  VSS - Laser gun firmware (ESP32-C3 Super Mini, USB powered)
+// VSS tabanca - ESP32-C3 - WiFi + tetik
+// Pinler: Tetik=GPIO1 (switch -> GND, basinca LOW), LED=6, Buzzer=8, Lazer=20 (hep acik)
+// Her atis: "SHOT,numara,millis" -> UDP Pi:5005 (oyunun bekledigi format, 3 parca)
+// Her 5 sn: "HB,millis,rssi" (Pi'deki tetik_dinle.py icin; oyun bunu yok sayar)
+// Not: kopyalarken bozulmasin diye bu dosyada "kucuktur" isareti yok.
+//
+// Eski koda gore farklar (tetik kacirmasin diye):
+//  - WiFi taramasi ARKA PLANDA (async). Eskiden tarama 2-3 sn loop'u durduruyordu,
+//    o sirada basilan tetik kayboluyordu.
+//  - Bulunan hotspot adi saklanir, kopunca tarama yapmadan direkt tekrar baglanir.
+//  - Ayni atisin 3 kopyasi araliklarla gider (0, 20, 60 ms), hepsi ayni anda degil.
+//  - USB'ye bilgisayar bagli degilken Serial yazmak loop'u yavaslatmasin diye timeout 0.
+//  - Iki atis arasi en az 120 ms (eskiden 250).
 
-  Pins:
-    GPIO8  -> laser   (always ON)
-    GPIO5  -> LED     (blinks while connecting to Wi-Fi, flashes on each shot)
-    GPIO10 -> trigger (to GND when pressed)
+#include "WiFi.h"
+#include "WiFiUdp.h"
 
-  When the trigger is pressed, sends to the Raspberry Pi over Wi-Fi (UDP port 5005):
-      SHOT,<shot_id>,<esp_millis>
-  Format agreed with the CE team (network/trigger_source.py).
-  Each shot is sent SEND_REPEAT times with the same shot_id; the Pi drops duplicates.
+// ---------- Pinler ----------
+#define TRIGGER_PIN 1
+#define LED_PIN     6
+#define BUZZER_PIN  8
+#define LASER_PIN   20   // lazer baska pindeyse sadece bunu degistir
 
-  The Pi's address is found via mDNS ("vss-pi.local"); if that fails PI_FALLBACK_IP is used.
+// ---------- Ag ----------
+const char* ARANAN_BASLANGIC = "hotspot_ad_bas";   // hotspot adinin basi
+const char* ARANAN_IC        = "hotspot_kelime";      // hotspot adinda gecen kelime
+const char* WIFI_PASS        = "WIFI_SIFRESI";
+const char* PI_IP            = "172.20.10.11";
+const int   PI_PORT          = 5005;
 
-  Arduino IDE: Board "ESP32C3 Dev Module", USB CDC On Boot "Enabled", Serial Monitor 115200.
-*/
+// ---------- Zamanlar (ms) ----------
+const unsigned long PRESS_MS      = 10;     // bu kadar surekli LOW = basildi
+const unsigned long RELEASE_MS    = 40;     // bu kadar surekli HIGH = birakildi
+const unsigned long MIN_GAP_MS    = 120;    // iki atis arasi en az
+const unsigned long FEEDBACK_MS   = 80;     // LED + buzzer suresi
+const unsigned long STUCK_MS      = 3000;   // bu kadar basili kalirsa uyari
+const unsigned long WIFI_RETRY_MS = 6000;   // baglanti yoksa tekrar deneme araligi
+const unsigned long HEARTBEAT_MS  = 5000;
+const unsigned long RESEND_1_MS   = 20;     // 2. kopya
+const unsigned long RESEND_2_MS   = 60;     // 3. kopya
 
-#include <WiFi.h>
-#include <WiFiUdp.h>
-#include <ESPmDNS.h>
-
-// ===================== SETTINGS (edit these) =====================
-const char* WIFI_SSID     = "WIFI_SSIDSI";   // must be a 2.4 GHz network
-const char* WIFI_PASSWORD = "WIFI_SIFRESI";
-
-const char* PI_HOSTNAME   = "vss-pi";            // Pi hostname, without ".local"
-IPAddress   PI_FALLBACK_IP(192, 168, 1, 4);      // Pi IP, used if mDNS fails
-const uint16_t PI_PORT    = 5005;
-
-const int  LASER_PIN   = 8;
-const int  LED_PIN     = 5;
-const int  TRIGGER_PIN = 10;
-const bool TRIGGER_ACTIVE_LOW = true;   // worked in the trigger test
-
-const uint32_t DEBOUNCE_MS     = 20;
-const uint32_t MIN_SHOT_GAP_MS = 250;   // same as Pi's min_interval (0.25 s)
-const uint32_t LED_FLASH_MS    = 80;
-const int      SEND_REPEAT     = 3;
-const uint32_t REPEAT_GAP_MS   = 3;
-// ================================================================
-
+// ---------- Durum ----------
 WiFiUDP udp;
 IPAddress piIp;
-bool piIpKnown = false;
+int shotCount = 0;
 
-uint32_t shotId = 0;
-bool stableState = false;   // true = pressed
-bool lastReading = false;
-uint32_t lastChangeMs = 0;
-uint32_t lastShotMs = 0;
+bool armed = true;
+bool lastRaw = HIGH;
+unsigned long rawSince = 0;
+unsigned long lastShot = 0;
+bool stuckReported = false;
 
-bool readTrigger() {
-  int level = digitalRead(TRIGGER_PIN);
-  return TRIGGER_ACTIVE_LOW ? (level == LOW) : (level == HIGH);
+bool feedbackOn = false;
+unsigned long feedbackStart = 0;
+
+String knownSsid = "";
+bool directTried = false;      // bilinen ada tarama yapmadan bir kez denendi mi
+bool scanning = false;
+bool wifiWasOk = false;
+unsigned long lastWifiTry = 0;
+unsigned long lastHeartbeat = 0;
+
+char shotMsg[40];
+int resendLeft = 0;            // kac kopya daha gidecek (0, 1 veya 2)
+unsigned long shotSentAt = 0;
+
+// ---------- UDP ----------
+void sendPacket(const char* msg) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  udp.beginPacket(piIp, PI_PORT);
+  udp.print(msg);
+  udp.endPacket();
 }
 
-void resolvePi() {
-  IPAddress found = MDNS.queryHost(PI_HOSTNAME, 2000);
-  if (found != IPAddress(0, 0, 0, 0)) {
-    piIp = found;
-    Serial.print("# Pi found via mDNS: ");
-  } else {
-    piIp = PI_FALLBACK_IP;
-    Serial.print("# mDNS failed, using fallback IP: ");
+void updateResend(unsigned long now) {
+  if (resendLeft == 0) return;
+  unsigned long wait = (resendLeft == 2) ? RESEND_1_MS : RESEND_2_MS;
+  if (now - shotSentAt >= wait) {
+    sendPacket(shotMsg);
+    resendLeft--;
   }
-  Serial.println(piIp);
-  piIpKnown = true;
 }
 
-void connectWifi() {
-  Serial.printf("# Connecting to Wi-Fi \"%s\"", WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);                  // power save adds latency
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  // Many C3 Super Mini boards only connect with reduced TX power (antenna issue)
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+void sendShot(unsigned long now) {
+  snprintf(shotMsg, sizeof(shotMsg), "SHOT,%d,%lu", shotCount, now);
+  if (WiFi.status() == WL_CONNECTED) {
+    sendPacket(shotMsg);       // 1. kopya hemen
+    resendLeft = 2;            // 2. ve 3. kopya loop icinde
+    shotSentAt = now;
+    Serial.print(shotMsg);
+    Serial.print("   sinyal: ");
+    Serial.print(WiFi.RSSI());
+    Serial.println(" dBm");
+  } else {
+    resendLeft = 0;
+    Serial.print(shotMsg);
+    Serial.println("   # WiFi yok, Pi'ye gitmedi");
+  }
+}
 
-  bool led = false;
-  uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED) {
-    led = !led;
-    digitalWrite(LED_PIN, led ? HIGH : LOW);   // blinking = connecting
-    delay(250);
-    Serial.print(".");
-    if (millis() - start > 20000) {            // print a hint every 20 s
-      Serial.println();
-      Serial.println("# Still not connected: check SSID/password and that the network is 2.4 GHz");
-      start = millis();
+void updateHeartbeat(unsigned long now) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (now - lastHeartbeat >= HEARTBEAT_MS) {
+    lastHeartbeat = now;
+    char msg[32];
+    snprintf(msg, sizeof(msg), "HB,%lu,%d", now, WiFi.RSSI());
+    sendPacket(msg);
+  }
+}
+
+// ---------- WiFi (hic beklemeden) ----------
+void startScan() {
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true, true);   // async: hemen doner, loop calismaya devam eder
+  scanning = true;
+  Serial.println("# Hotspot araniyor (arka planda)...");
+}
+
+void checkScan() {
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING) return;
+  scanning = false;
+  String bulunan = "";
+  for (int i = 0; i != n && n != WIFI_SCAN_FAILED; i++) {
+    String ad = WiFi.SSID(i);
+    if (ad.startsWith(ARANAN_BASLANGIC) && ad.indexOf(ARANAN_IC) != -1) bulunan = ad;
+  }
+  WiFi.scanDelete();
+  if (bulunan.length() == 0) {
+    Serial.println("# Hotspot GORULMEDI (hotspot ekrani acik mi? 'Uyumlulugu Maksimize Et' acik mi?)");
+    return;
+  }
+  knownSsid = bulunan;
+  Serial.print("# Baglaniyor: ");
+  Serial.println(knownSsid);
+  WiFi.begin(knownSsid.c_str(), WIFI_PASS);
+  lastWifiTry = millis();      // baglanmaya tam WIFI_RETRY_MS sure ver
+}
+
+void updateWifi(unsigned long now) {
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!wifiWasOk) {
+      wifiWasOk = true;
+      directTried = false;
+      Serial.print("# WiFi OK, ESP IP: ");
+      Serial.print(WiFi.localIP());
+      Serial.print("  hedef Pi: ");
+      Serial.print(PI_IP);
+      Serial.print(":");
+      Serial.println(PI_PORT);
+    }
+    return;
+  }
+  if (wifiWasOk) {
+    wifiWasOk = false;
+    Serial.println("# WiFi koptu");
+  }
+  if (scanning) {
+    checkScan();
+    return;
+  }
+  if (now - lastWifiTry >= WIFI_RETRY_MS) {
+    lastWifiTry = now;
+    if (knownSsid.length() != 0 && !directTried) {
+      Serial.println("# Tekrar baglaniyor (taramasiz)...");
+      directTried = true;      // yine olmazsa bir dahakinde tekrar tara
+      WiFi.disconnect();
+      WiFi.begin(knownSsid.c_str(), WIFI_PASS);
+    } else {
+      directTried = false;
+      startScan();
     }
   }
-  digitalWrite(LED_PIN, LOW);
-  Serial.println();
-  Serial.print("# Connected, ESP32 IP: ");
-  Serial.println(WiFi.localIP());
-
-  MDNS.begin("vss-gun");
-  resolvePi();
 }
 
-void sendShot(uint32_t pressMillis) {
-  shotId++;
-  char msg[48];
-  snprintf(msg, sizeof(msg), "SHOT,%lu,%lu",
-           (unsigned long)shotId, (unsigned long)pressMillis);
-
-  for (int i = 0; i < SEND_REPEAT; i++) {
-    udp.beginPacket(piIp, PI_PORT);
-    udp.write((const uint8_t*)msg, strlen(msg));
-    udp.endPacket();
-    if (i < SEND_REPEAT - 1) delay(REPEAT_GAP_MS);
+// ---------- LED + buzzer ----------
+void updateFeedback(unsigned long now) {
+  if (feedbackOn && now - feedbackStart >= FEEDBACK_MS) {
+    digitalWrite(LED_PIN, LOW);
+    digitalWrite(BUZZER_PIN, LOW);
+    feedbackOn = false;
   }
-  Serial.println(msg);
 }
 
+// ---------- Tetik ----------
+void updateTrigger(unsigned long now) {
+  bool raw = digitalRead(TRIGGER_PIN);
+  if (raw != lastRaw) {
+    lastRaw = raw;
+    rawSince = now;
+  }
+  unsigned long stableFor = now - rawSince;
+
+  if (armed && raw == LOW && stableFor >= PRESS_MS && now - lastShot >= MIN_GAP_MS) {
+    armed = false;
+    stuckReported = false;
+    lastShot = now;
+    shotCount++;
+
+    digitalWrite(LED_PIN, HIGH);
+    digitalWrite(BUZZER_PIN, HIGH);
+    feedbackOn = true;
+    feedbackStart = now;
+
+    sendShot(now);
+  }
+
+  if (!armed && raw == HIGH && stableFor >= RELEASE_MS) {
+    armed = true;
+  }
+
+  if (!armed && raw == LOW && stableFor >= STUCK_MS && !stuckReported) {
+    stuckReported = true;
+    Serial.println("# UYARI: tetik 3 sn'dir basili (switch/kablo takiliyor olabilir)");
+  }
+}
+
+// ---------- setup / loop ----------
 void setup() {
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  Serial.setTxTimeoutMs(0);        // USB'de bilgisayar yokken Serial loop'u bekletmesin
+#endif
   delay(1500);
 
-  pinMode(LASER_PIN, OUTPUT);
   pinMode(LED_PIN, OUTPUT);
-  pinMode(TRIGGER_PIN, TRIGGER_ACTIVE_LOW ? INPUT_PULLUP : INPUT_PULLDOWN);
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LASER_PIN, OUTPUT);
+  pinMode(TRIGGER_PIN, INPUT_PULLUP);
 
-  digitalWrite(LASER_PIN, HIGH);   // laser always on
   digitalWrite(LED_PIN, LOW);
+  digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(LASER_PIN, HIGH);   // lazer hep acik
 
-  // Random start so a rebooted gun never repeats the Pi's last shot_id
-  shotId = esp_random() % 100000;
+  piIp.fromString(PI_IP);
+  lastRaw = digitalRead(TRIGGER_PIN);
+  rawSince = millis();
+  armed = (lastRaw == HIGH);       // acilista basiliysa once birakilmasini bekle
 
-  connectWifi();
-  lastReading = stableState = readTrigger();
+  Serial.println("# Hazir. Tetik GPIO1.");
+
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);            // uyku yok: paketler gecikmesin
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  startScan();
+  lastWifiTry = millis();
 }
 
 void loop() {
-  // Wi-Fi dropped: blink slowly until it comes back, then find the Pi again
-  if (WiFi.status() != WL_CONNECTED) {
-    piIpKnown = false;
-    digitalWrite(LED_PIN, (millis() / 500) % 2 ? HIGH : LOW);
-    delay(20);
-    return;
-  }
-  if (!piIpKnown) {
-    digitalWrite(LED_PIN, LOW);
-    resolvePi();
-  }
-
-  // Debounced trigger, fires on the press edge only
-  bool reading = readTrigger();
-  uint32_t now = millis();
-  if (reading != lastReading) {
-    lastReading = reading;
-    lastChangeMs = now;
-  }
-  if ((now - lastChangeMs) >= DEBOUNCE_MS && reading != stableState) {
-    stableState = reading;
-    if (stableState && (now - lastShotMs) >= MIN_SHOT_GAP_MS) {
-      lastShotMs = now;
-      sendShot(lastChangeMs);        // first edge = real press moment
-      digitalWrite(LED_PIN, HIGH);
-      delay(LED_FLASH_MS);
-      digitalWrite(LED_PIN, LOW);
-    }
-  }
+  unsigned long now = millis();
+  updateTrigger(now);
+  updateFeedback(now);
+  updateResend(now);
+  updateWifi(now);
+  updateHeartbeat(now);
 }

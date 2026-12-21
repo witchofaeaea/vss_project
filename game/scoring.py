@@ -11,9 +11,10 @@ class Scoring:
         self.misses = 0
         self.reaction_times = []
 
-    def register_hit(self, target):
+    def register_hit(self, target, points=HIT_SCORE):
+        """points: what this hit is worth (zone and combo already applied by the simulation)."""
         self.hits += 1
-        self.score += HIT_SCORE
+        self.score += points
 
         reaction_time = (
             time.perf_counter() - target.spawn_time

@@ -35,6 +35,11 @@ class ShotMatcher:
         with self._lock:
             self._samples.clear()
 
+    def samples_between(self, t0: float, t1: float):
+        """Samples with t0 <= t <= t1, newest first."""
+        with self._lock:
+            return [s for s in reversed(self._samples) if t0 <= s.t <= t1]
+
     def latest_before(self, t: float) -> Optional[LaserSample]:
         with self._lock:
             # newest samples are at the end, so search backwards

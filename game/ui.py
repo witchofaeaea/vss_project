@@ -6,7 +6,11 @@ from game.settings import (
     SCREEN_WIDTH,
     WHITE,
     GREEN,
-    RED
+    RED,
+    HUD_COLOR,
+    HUD_DIM,
+    HUD_TEXT_IN_ROUND,
+    LASER_OK_COLOR,
 )
 
 
@@ -18,7 +22,7 @@ class GameUI:
             if screen is not None:
                 screen_size = screen.get_size()
             else:
-                screen_size = (SCREEN_WIDTH, 864)
+                screen_size = (SCREEN_WIDTH, SCREEN_HEIGHT)
 
         self.screen_width, self.screen_height = screen_size
 
@@ -33,57 +37,36 @@ class GameUI:
         surface = font.render(str(text), True, color)
         screen.blit(surface, (x, y))
 
-    def draw_hud(self, screen, scoring, remaining_time):
+    def draw_hud(self, screen, scoring, remaining_time, duration=None, multiplier=1, laser_seen=None):
+        """Minimal HUD in a thin top band, only projection-safe colours (no red).
+        Left: score. Middle: time bar. Right: laser status text, then combo multiplier (only when > 1)."""
         summary = scoring.get_summary()
 
-        level = min(5, (summary["hits"] // 3) + 1)
+        if HUD_TEXT_IN_ROUND:
+            score_surface = self.font.render(str(summary["score"]), True, HUD_COLOR)
+            screen.blit(score_surface, (24, 12))
 
-        self.draw_text(
-            screen,
-            f"Score: {summary['score']}",
-            30, 25
-        )
+        if duration:
+            bar_w = self.screen_width // 3
+            bar_x = (self.screen_width - bar_w) // 2
+            fill = int(bar_w * max(0.0, min(1.0, remaining_time / duration)))
+            pygame.draw.rect(screen, HUD_DIM, (bar_x, 20, bar_w, 6))
+            pygame.draw.rect(screen, HUD_COLOR, (bar_x, 20, fill, 6))
 
-        self.draw_text(
-            screen,
-            f"Time: {max(0, remaining_time):.1f}s",
-            self.screen_width // 2 - 60, 25
-        )
+        # Laser status at the top right, as before. Colours have no red, so the projected text
+        # can never be taken for the laser by the camera (a red "NOT DETECTED" would be).
+        if not HUD_TEXT_IN_ROUND:
+            return          # score, laser status, combo: on the camera stream page instead
+        right = self.screen_width - 24
+        if laser_seen is not None:
+            text, color = ("LASER DETECTED", LASER_OK_COLOR) if laser_seen else ("LASER NOT DETECTED", HUD_COLOR)
+            status = self.small_font.render(text, True, color)
+            screen.blit(status, (right - status.get_width(), 16))
+            right -= status.get_width() + 24
 
-        self.draw_text(
-            screen,
-            f"Level: {level}",
-            self.screen_width // 2 - 60, 65,
-            GREEN
-        )
-
-        self.draw_text(
-            screen,
-            f"Hits: {summary['hits']}",
-            self.screen_width - 250, 25,
-            GREEN
-        )
-
-        self.draw_text(
-            screen,
-            f"Misses: {summary['misses']}",
-            self.screen_width - 250, 65,
-            RED
-        )
-
-        self.draw_text(
-            screen,
-            f"Accuracy: {summary['accuracy']}%",
-            30, 65
-        )
-
-        self.draw_text(
-            screen,
-            f"Avg. Reaction: {summary['average_reaction_time_ms']:.0f} ms",
-            30, 105,
-            WHITE,
-            self.small_font
-        )
+        if multiplier > 1:
+            mult_surface = self.font.render(f"x{multiplier}", True, HUD_COLOR)
+            screen.blit(mult_surface, (right - mult_surface.get_width(), 12))
 
     def draw_game_over(self, screen, scoring, leaderboard_rows=None):
         summary = scoring.get_summary()
