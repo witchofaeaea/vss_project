@@ -79,18 +79,23 @@ def report(path: Path) -> None:
     # T-13: trigger to result latency
     # Trigger to result = ESP-to-Pi network delay (estimate) + Pi processing time
     latencies = []
+    nets, procs = [], []
     for r in rows:
         net = _num(r["network_delay_ms"])
         proc = _num(r["process_ms"])
         if net is not None and proc is not None:
             latencies.append(net + proc)
+            nets.append(net)
+            procs.append(proc)
     print("T-13  End-to-end latency, trigger to result (target: at most 100 ms)")
     if latencies:
         p95 = percentile(latencies, 95)
         worst = max(latencies)
         verdict = "PASS" if p95 <= LATENCY_LIMIT_MS else "FAIL"
         print(f"      mean {mean(latencies):.1f} ms, p95 {p95:.1f} ms, max {worst:.1f} ms  -> {verdict}")
-        print(f"      {len(latencies)} shots. Network delay (estimate) + Pi processing time.")
+        print(f"      {len(latencies)} shots. Breakdown (mean / p95 / max, ms):")
+        print(f"        network delay ESP->Pi (ESTIMATE): {mean(nets):.1f} / {percentile(nets, 95):.1f} / {max(nets):.1f}")
+        print(f"        Pi processing (MEASURED):         {mean(procs):.1f} / {percentile(procs, 95):.1f} / {max(procs):.1f}")
     else:
         print("      no latency values in this session (needs process_ms: run with the updated backend)")
     print()
