@@ -11,6 +11,7 @@ thread. Keep them short and thread-safe (e.g. only read the current target posit
 loop should handle shots itself, leave them empty and call get_shots() every frame instead.
 """
 import queue
+import time
 from typing import Callable, List, Optional
 
 from backend.latency import ClockSync
@@ -61,9 +62,11 @@ class ShotService:
                 result = self.evaluate_hit(shot)
             except Exception as error:  # a game bug must not kill the trigger thread
                 print(f"evaluate_hit failed for shot {shot.shot_id}: {error}")
+        # Pi-side processing time: trigger received -> hit/miss decided (same clock as t_recv)
+        process_ms = (time.monotonic() - event.t_recv) * 1000.0
 
         if self.logger is not None:
-            self.logger.log_shot(shot, result)
+            self.logger.log_shot(shot, result, process_ms=process_ms)
         self._results.put((shot, result))
         if self.on_shot is not None:
             self.on_shot(shot, result)

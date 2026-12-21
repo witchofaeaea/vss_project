@@ -17,7 +17,7 @@ from backend.models import HitResult, Shot
 CSV_FIELDS = [
     "shot_id", "t_trigger", "esp_millis", "source",
     "cam_x", "cam_y", "scr_x", "scr_y", "on_screen",
-    "frame_age_ms", "network_delay_ms",
+    "frame_age_ms", "network_delay_ms", "process_ms",
     "hit", "score", "target_id",
 ]
 
@@ -60,7 +60,8 @@ class SessionLogger:
         self._frame_ages = []
         self._network_delays = []
 
-    def log_shot(self, shot: Shot, result: Optional[HitResult] = None) -> None:
+    def log_shot(self, shot: Shot, result: Optional[HitResult] = None,
+                 process_ms: Optional[float] = None) -> None:
         s = shot.sample
         row = {
             "shot_id": shot.shot_id,
@@ -74,6 +75,7 @@ class SessionLogger:
             "on_screen": s.on_screen if s and s.scr_x is not None else None,
             "frame_age_ms": _round(shot.frame_age_ms),
             "network_delay_ms": _round(shot.network_delay_ms),
+            "process_ms": _round(process_ms),
             "hit": result.hit if result else None,
             "score": result.score if result else None,
             "target_id": result.target_id if result else None,
