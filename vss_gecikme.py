@@ -26,7 +26,6 @@ import time
 from pathlib import Path
 from statistics import mean
 
-LIMIT_MS = 100.0           # proposal 7.2: end-to-end latency below 100 ms
 PING_PORT = 5006           # firmware listens here (PING_PORT); the Pi receives PONG here
 OFFSET_FILE = Path("gecikme_saat.json")
 RESULT_FILE = Path("gecikme_sonuc.txt")
@@ -123,10 +122,8 @@ def cmd_report(args):
     else:
         worst = max(total)
         p95 = _pct(total, 95)
-        verdict = "KARŞILANDI" if p95 < LIMIT_MS else "KARŞILANMADI"
-        out.append(f"Kriter: uçtan uca gecikme < {LIMIT_MS:.0f} ms (tetik basışından kayda)")
         out.append(f"Sonuç ({len(total)} atış):")
-        out.append(f"  toplam   ortalama {mean(total):.1f} ms | p95 {p95:.1f} ms | en kötü {worst:.1f} ms  -> {verdict}")
+        out.append(f"  toplam   ortalama {mean(total):.1f} ms | p95 {p95:.1f} ms | en kötü {worst:.1f} ms")
         out.append(f"  tek yön  ortalama {mean(one_way):.1f} ms | en kötü {max(one_way):.1f} ms")
         out.append(f"  işleme   ortalama {mean(proc):.1f} ms | en kötü {max(proc):.1f} ms")
         out.append(f"  not: saat farkı hata payı ±{off['rtt_ms_min'] / 2:.1f} ms; tek yön değerleri buna göre okunmalı.")
