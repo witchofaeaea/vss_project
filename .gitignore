@@ -3,3 +3,5 @@ __pycache__/
 .idea/
 sessions/
 calibration.json
+gecikme_saat.json
+gecikme_sonuc.txt

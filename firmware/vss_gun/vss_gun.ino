@@ -27,6 +27,7 @@ const char* ARANAN_IC        = "hotspot_kelime";      // hotspot adinda gecen ke
 const char* WIFI_PASS        = "WIFI_SIFRESI";
 const char* PI_IP            = "172.20.10.11";
 const int   PI_PORT          = 5005;
+const int   PING_PORT        = 5006;   // clock sync (tools/latency_sync.py)
 
 // ---------- Zamanlar (ms) ----------
 const unsigned long PRESS_MS      = 10;     // bu kadar surekli LOW = basildi
@@ -81,8 +82,8 @@ void updateResend(unsigned long now) {
   }
 }
 
-void sendShot(unsigned long now) {
-  snprintf(shotMsg, sizeof(shotMsg), "SHOT,%d,%lu", shotCount, now);
+void sendShot(unsigned long now, unsigned long pressMs) {
+  snprintf(shotMsg, sizeof(shotMsg), "SHOT,%d,%lu", shotCount, pressMs);
   if (WiFi.status() == WL_CONNECTED) {
     sendPacket(shotMsg);       // 1. kopya hemen
     resendLeft = 2;            // 2. ve 3. kopya loop icinde
@@ -148,6 +149,7 @@ void updateWifi(unsigned long now) {
       Serial.print(PI_IP);
       Serial.print(":");
       Serial.println(PI_PORT);
+      udp.begin(PING_PORT);     // listen for PING (clock sync)
     }
     return;
   }
@@ -202,7 +204,7 @@ void updateTrigger(unsigned long now) {
     feedbackOn = true;
     feedbackStart = now;
 
-    sendShot(now);
+    sendShot(now, rawSince);   // rawSince = moment the switch went LOW (true press time)
   }
 
   if (!armed && raw == HIGH && stableFor >= RELEASE_MS) {
@@ -247,8 +249,24 @@ void setup() {
   lastWifiTry = millis();
 }
 
+void handlePing() {
+  int size = udp.parsePacket();
+  if (size <= 0) return;
+  char buf[64];
+  int n = udp.read(buf, sizeof(buf) - 1);
+  if (n <= 0) return;
+  buf[n] = 0;
+  if (strncmp(buf, "PING,", 5) != 0) return;
+  char out[64];
+  snprintf(out, sizeof(out), "PONG,%s,%lu", buf + 5, millis());  // millis() at receipt
+  udp.beginPacket(udp.remoteIP(), udp.remotePort());
+  udp.print(out);
+  udp.endPacket();
+}
+
 void loop() {
   unsigned long now = millis();
+  handlePing();
   updateTrigger(now);
   updateFeedback(now);
   updateResend(now);
